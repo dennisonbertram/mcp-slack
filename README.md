@@ -4,21 +4,37 @@ A Model Context Protocol (MCP) server that enables LLMs to interact with Slack w
 
 ## Features
 
-### 🔧 Tools (8 Available)
+### 🔧 Core Tools (8)
 - **slack_list_channels** - List public channels with pagination support
 - **slack_post_message** - Post messages to channels
 - **slack_reply_to_thread** - Reply to message threads
 - **slack_add_reaction** - Add emoji reactions to messages
-- **slack_get_channel_history** - Retrieve recent channel messages
+- **slack_get_channel_history** - Retrieve channel messages (with automatic token limiting)
 - **slack_get_thread_replies** - Get all replies in a thread
 - **slack_get_users** - List workspace users with pagination
 - **slack_get_user_profile** - Get detailed user profile information
 
-### 🚀 Coming Soon
-- Resources for browsing Slack data
-- Prompt templates for common workflows
-- Real-time notifications support
-- HTTP transport for web-based clients
+### ✨ Enhanced Tools (6 New)
+- **slack_search_channels** - Search channels by name/topic/purpose (fuzzy matching)
+- **slack_lookup_user** - Find a user by username/email/display name
+- **slack_search_users** - Search all users matching a query
+- **slack_message_user** - Send DMs easily (no channel ID needed!)
+- **slack_get_channel_by_reference** - Parse Slack URLs or find by name
+- **slack_search_messages** - Search messages with smart pagination
+
+### 📋 Resources
+- **Slack Communication Guidelines** - Best practices for concise, terse Slack messaging
+
+### 💬 Prompts
+- **slack_message** - Generate concise Slack messages
+- **slack_dm** - Compose brief, professional DMs
+
+### 🚀 Key Improvements
+- **Easy DMs** - Message users by username or email, no complex channel IDs
+- **Channel Search** - Find channels quickly with fuzzy search
+- **URL Parsing** - Automatically extract channel IDs from Slack URLs
+- **Token Safety** - Automatic response limiting to prevent MCP token overflow
+- **Terse Messaging** - Built-in guidelines for Slack-appropriate brevity
 
 ## Prerequisites
 
@@ -69,6 +85,9 @@ cp .env.example .env
    - `users.profile:read` - View user profiles
    - `channels:history` - View channel messages
    - `groups:history` - View private channel messages (optional)
+   - `im:write` - Send direct messages (for DM functionality)
+   - `im:history` - View direct message history
+   - `search:read` - Search messages (optional, for message search)
 
 3. **Install App to Workspace**:
    - Click "Install to Workspace"
@@ -115,9 +134,18 @@ LOG_LEVEL=info                          # Optional: debug, info, warn, error
 2. Restart Claude Desktop
 
 3. Use natural language to interact:
+
+**Basic Operations:**
    - "List all public Slack channels"
    - "Post 'Hello team!' to #general"
    - "Show recent messages in #engineering"
+
+**Enhanced Features:**
+   - "Search for channels about frontend"
+   - "Send a DM to dennison saying 'Meeting at 3pm'"
+   - "Find the user with email john@company.com"
+   - "Get info about this channel: https://workspace.slack.com/archives/C08B2SAPZ3K"
+   - "Search for messages mentioning 'deployment' in the last week"
 
 ### With MCP CLI
 

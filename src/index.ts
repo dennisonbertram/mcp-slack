@@ -5,13 +5,20 @@ import {
   CallToolRequest,
   CallToolRequestSchema,
   ListToolsRequestSchema,
+  ListResourcesRequestSchema,
+  ReadResourceRequestSchema,
+  ListPromptsRequestSchema,
+  GetPromptRequestSchema,
   Tool,
+  Resource,
+  Prompt,
 } from "@modelcontextprotocol/sdk/types.js";
 
 import { createConfig } from "./config/index.js";
-import { SlackClient } from "./slack/client.js";
+import { EnhancedSlackClient } from "./slack/enhanced-client.js";
 import { AuthValidator } from "./utils/auth.js";
 import { MessageSanitizer } from "./utils/sanitizer.js";
+import { SLACK_COMMUNICATION_GUIDELINES } from "./slack/communication-guidelines.js";
 
 // Type definitions for tool arguments
 interface ListChannelsArgs {
@@ -53,6 +60,35 @@ interface GetUsersArgs {
 
 interface GetUserProfileArgs {
   user_id: string;
+}
+
+// New enhanced tool arguments
+interface SearchChannelsArgs {
+  query: string;
+}
+
+interface LookupUserArgs {
+  query: string;
+}
+
+interface SearchUsersArgs {
+  query: string;
+}
+
+interface MessageUserArgs {
+  user_query: string;
+  text: string;
+}
+
+interface GetChannelByReferenceArgs {
+  reference: string;
+}
+
+interface SearchMessagesArgs {
+  query: string;
+  channel?: string;
+  from_user?: string;
+  limit?: number;
 }
 
 // Tool definitions
@@ -215,6 +251,114 @@ const getUserProfileTool: Tool = {
   },
 };
 
+// New enhanced tools
+const searchChannelsTool: Tool = {
+  name: "slack_search_channels",
+  description: "Search for channels by name, topic, or purpose (fuzzy matching)",
+  inputSchema: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description: "Search query for channel name, topic, or purpose",
+      },
+    },
+    required: ["query"],
+  },
+};
+
+const lookupUserTool: Tool = {
+  name: "slack_lookup_user",
+  description: "Look up a single user by username, email, display name, or user ID",
+  inputSchema: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description: "Username, email, display name, or user ID to search for",
+      },
+    },
+    required: ["query"],
+  },
+};
+
+const searchUsersTool: Tool = {
+  name: "slack_search_users",
+  description: "Search for all users matching a query",
+  inputSchema: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description: "Search query for username, email, or display name",
+      },
+    },
+    required: ["query"],
+  },
+};
+
+const messageUserTool: Tool = {
+  name: "slack_message_user",
+  description: "Send a direct message to a user (by username, email, or user ID)",
+  inputSchema: {
+    type: "object",
+    properties: {
+      user_query: {
+        type: "string",
+        description: "Username, email, or user ID of the recipient",
+      },
+      text: {
+        type: "string",
+        description: "Message text to send",
+      },
+    },
+    required: ["user_query", "text"],
+  },
+};
+
+const getChannelByReferenceTool: Tool = {
+  name: "slack_get_channel_by_reference",
+  description: "Get channel info from URL, channel ID, or channel name",
+  inputSchema: {
+    type: "object",
+    properties: {
+      reference: {
+        type: "string",
+        description: "Slack URL (e.g., https://workspace.slack.com/archives/C123), channel ID (e.g., C123), or channel name",
+      },
+    },
+    required: ["reference"],
+  },
+};
+
+const searchMessagesTool: Tool = {
+  name: "slack_search_messages",
+  description: "Search for messages with automatic token limiting",
+  inputSchema: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description: "Search query for message content",
+      },
+      channel: {
+        type: "string",
+        description: "Optional channel name or ID to search within",
+      },
+      from_user: {
+        type: "string",
+        description: "Optional username or user ID to filter messages from",
+      },
+      limit: {
+        type: "number",
+        description: "Maximum number of messages to return (default 10)",
+        default: 10,
+      },
+    },
+    required: ["query"],
+  },
+};
+
 async function main() {
   console.error("Starting Slack MCP Server...");
 
@@ -223,9 +367,9 @@ async function main() {
     const config = createConfig();
     console.error(`✓ Configuration loaded for team: ${config.slack.teamId}`);
 
-    // Initialize Slack client with official SDK
-    const slackClient = new SlackClient(config.slack.botToken);
-    console.error("✓ Slack client initialized with official SDK");
+    // Initialize enhanced Slack client with official SDK
+    const slackClient = new EnhancedSlackClient(config.slack.botToken);
+    console.error("✓ Enhanced Slack client initialized with official SDK");
 
     // Validate token and permissions using capability probes
     await AuthValidator.validateToken(slackClient.client);
@@ -240,6 +384,8 @@ async function main() {
       {
         capabilities: {
           tools: {},
+          resources: {},
+          prompts: {},
         },
       },
     );
@@ -345,7 +491,8 @@ async function main() {
                 throw new Error(`Invalid channel ID format: ${args.channel_id}`);
               }
 
-              const response = await slackClient.getChannelHistory(
+              // Use safe version with token limiting
+              const response = await slackClient.getChannelHistorySafe(
                 args.channel_id,
                 args.limit,
               );
@@ -404,6 +551,86 @@ async function main() {
               };
             }
 
+            // New enhanced tool handlers
+            case "slack_search_channels": {
+              const args = request.params.arguments as unknown as SearchChannelsArgs;
+              if (!args.query) {
+                throw new Error("Missing required argument: query");
+              }
+
+              const response = await slackClient.searchChannels(args.query);
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_lookup_user": {
+              const args = request.params.arguments as unknown as LookupUserArgs;
+              if (!args.query) {
+                throw new Error("Missing required argument: query");
+              }
+
+              const response = await slackClient.lookupUser(args.query);
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_search_users": {
+              const args = request.params.arguments as unknown as SearchUsersArgs;
+              if (!args.query) {
+                throw new Error("Missing required argument: query");
+              }
+
+              const response = await slackClient.searchUsers(args.query);
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_message_user": {
+              const args = request.params.arguments as unknown as MessageUserArgs;
+              if (!args.user_query || !args.text) {
+                throw new Error("Missing required arguments: user_query and text");
+              }
+
+              const response = await slackClient.messageUser(
+                args.user_query,
+                args.text
+              );
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_get_channel_by_reference": {
+              const args = request.params.arguments as unknown as GetChannelByReferenceArgs;
+              if (!args.reference) {
+                throw new Error("Missing required argument: reference");
+              }
+
+              const response = await slackClient.getChannelByReference(args.reference);
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_search_messages": {
+              const args = request.params.arguments as unknown as SearchMessagesArgs;
+              if (!args.query) {
+                throw new Error("Missing required argument: query");
+              }
+
+              const response = await slackClient.searchMessages(args.query, {
+                channel: args.channel,
+                from_user: args.from_user,
+                limit: args.limit
+              });
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
             default:
               throw new Error(`Unknown tool: ${request.params.name}`);
           }
@@ -436,8 +663,140 @@ async function main() {
           getThreadRepliesTool,
           getUsersTool,
           getUserProfileTool,
+          // Enhanced tools
+          searchChannelsTool,
+          lookupUserTool,
+          searchUsersTool,
+          messageUserTool,
+          getChannelByReferenceTool,
+          searchMessagesTool,
         ],
       };
+    });
+
+    // Register resources handler
+    server.setRequestHandler(ListResourcesRequestSchema, async () => {
+      console.error("Received ListResourcesRequest");
+      return {
+        resources: [
+          {
+            uri: "slack://communication-guidelines",
+            name: "Slack Communication Guidelines",
+            description: "Guidelines for concise, terse Slack messaging style",
+            mimeType: "text/plain",
+          } as Resource,
+        ],
+      };
+    });
+
+    // Register resource reader
+    server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+      console.error("Received ReadResourceRequest:", request);
+      if (request.params.uri === "slack://communication-guidelines") {
+        return {
+          contents: [
+            {
+              uri: "slack://communication-guidelines",
+              mimeType: "text/plain",
+              text: SLACK_COMMUNICATION_GUIDELINES,
+            },
+          ],
+        };
+      }
+      throw new Error(`Unknown resource: ${request.params.uri}`);
+    });
+
+    // Register prompts handler
+    server.setRequestHandler(ListPromptsRequestSchema, async () => {
+      console.error("Received ListPromptsRequest");
+      return {
+        prompts: [
+          {
+            name: "slack_message",
+            description: "Write a concise Slack message",
+            arguments: [
+              {
+                name: "content",
+                description: "The content to convey in the message",
+                required: true,
+              },
+              {
+                name: "context",
+                description: "Additional context about the conversation",
+                required: false,
+              },
+            ],
+          } as Prompt,
+          {
+            name: "slack_dm",
+            description: "Send a direct message to a Slack user",
+            arguments: [
+              {
+                name: "user",
+                description: "Username or email of the recipient",
+                required: true,
+              },
+              {
+                name: "message",
+                description: "The message content",
+                required: true,
+              },
+            ],
+          } as Prompt,
+        ],
+      };
+    });
+
+    // Register prompt handler
+    server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+      console.error("Received GetPromptRequest:", request);
+
+      switch (request.params.name) {
+        case "slack_message":
+          return {
+            description: "Write a concise Slack message",
+            messages: [
+              {
+                role: "system",
+                content: {
+                  type: "text",
+                  text: `${SLACK_COMMUNICATION_GUIDELINES}\n\nWrite an extremely concise Slack message based on the user's input. Be TERSE.`,
+                },
+              },
+              {
+                role: "user",
+                content: {
+                  type: "text",
+                  text: `Content: ${request.params.arguments?.content || ""}\nContext: ${request.params.arguments?.context || ""}`,
+                },
+              },
+            ],
+          };
+
+        case "slack_dm":
+          return {
+            description: "Send a direct message to a Slack user",
+            messages: [
+              {
+                role: "system",
+                content: {
+                  type: "text",
+                  text: `${SLACK_COMMUNICATION_GUIDELINES}\n\nCompose a brief DM for Slack. Keep it professional but friendly. Be CONCISE.`,
+                },
+              },
+              {
+                role: "user",
+                content: {
+                  type: "text",
+                  text: `To: ${request.params.arguments?.user || ""}\nMessage: ${request.params.arguments?.message || ""}`,
+                },
+              },
+            ],
+          };
+
+        default:
+          throw new Error(`Unknown prompt: ${request.params.name}`);
+      }
     });
 
     // Start server
