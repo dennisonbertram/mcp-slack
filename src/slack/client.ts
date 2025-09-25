@@ -36,6 +36,26 @@ export class SlackClient {
         exclude_archived: true,
         types: 'public_channel,private_channel'
       });
+
+      // Transform to include human-readable channel info
+      if (result.ok && result.channels) {
+        const transformedChannels = result.channels.map(channel => ({
+          id: channel.id,
+          name: channel.name,
+          is_private: channel.is_private || false,
+          is_channel: channel.is_channel || false,
+          topic: channel.topic?.value || '',
+          purpose: channel.purpose?.value || '',
+          member_count: channel.num_members || 0,
+          is_member: channel.is_member || false
+        }));
+
+        return {
+          ...result,
+          channels: transformedChannels
+        };
+      }
+
       return result;
     });
   }
@@ -67,26 +87,142 @@ export class SlackClient {
 
   async getUsers(limit = 100, cursor?: string) {
     return this.cache.getUsers(async () => {
-      return this.client.users.list({ limit, cursor });
+      const response = await this.client.users.list({ limit, cursor });
+
+      // Transform to include human-readable names
+      if (response.ok && response.members) {
+        const transformedMembers = response.members.map(user => ({
+          id: user.id,
+          username: user.name,
+          real_name: user.real_name || user.name,
+          display_name: user.profile?.display_name || user.real_name || user.name,
+          email: user.profile?.email,
+          is_bot: user.is_bot,
+          is_active: !user.deleted,
+          title: user.profile?.title,
+          status: user.profile?.status_text
+        }));
+
+        return {
+          ...response,
+          members: transformedMembers
+        };
+      }
+
+      return response;
     });
   }
 
   async getChannelHistory(channel: string, limit = 100) {
-    return this.client.conversations.history({ channel, limit });
+    const response = await this.client.conversations.history({ channel, limit });
+
+    // Get user details for all message authors
+    if (response.ok && response.messages) {
+      const userIds = [...new Set(response.messages.map(m => m.user).filter(Boolean))];
+      const userDetails = new Map();
+
+      // Fetch user details in parallel
+      await Promise.all(userIds.map(async (userId) => {
+        try {
+          const userInfo = await this.client.users.info({ user: userId as string });
+          if (userInfo.ok && userInfo.user) {
+            userDetails.set(userId, {
+              username: userInfo.user.name,
+              real_name: userInfo.user.real_name,
+              display_name: userInfo.user.profile?.display_name || userInfo.user.real_name || userInfo.user.name
+            });
+          }
+        } catch (e) {
+          // Silently ignore user fetch errors
+        }
+      }));
+
+      // Transform messages to include usernames
+      const transformedMessages = response.messages.map(msg => ({
+        ...msg,
+        author: msg.user ? {
+          id: msg.user,
+          ...userDetails.get(msg.user) || { username: msg.user }
+        } : undefined
+      }));
+
+      return {
+        ...response,
+        messages: transformedMessages
+      };
+    }
+
+    return response;
   }
 
   async getThreadReplies(channel: string, threadTs: string) {
-    return this.client.conversations.replies({
+    const response = await this.client.conversations.replies({
       channel,
       ts: threadTs
     });
+
+    // Get user details for all message authors
+    if (response.ok && response.messages) {
+      const userIds = [...new Set(response.messages.map(m => m.user).filter(Boolean))];
+      const userDetails = new Map();
+
+      // Fetch user details in parallel
+      await Promise.all(userIds.map(async (userId) => {
+        try {
+          const userInfo = await this.client.users.info({ user: userId as string });
+          if (userInfo.ok && userInfo.user) {
+            userDetails.set(userId, {
+              username: userInfo.user.name,
+              real_name: userInfo.user.real_name,
+              display_name: userInfo.user.profile?.display_name || userInfo.user.real_name || userInfo.user.name
+            });
+          }
+        } catch (e) {
+          // Silently ignore user fetch errors
+        }
+      }));
+
+      // Transform messages to include usernames
+      const transformedMessages = response.messages.map(msg => ({
+        ...msg,
+        author: msg.user ? {
+          id: msg.user,
+          ...userDetails.get(msg.user) || { username: msg.user }
+        } : undefined
+      }));
+
+      return {
+        ...response,
+        messages: transformedMessages
+      };
+    }
+
+    return response;
   }
 
   async getUserProfile(userId: string) {
-    return this.client.users.profile.get({
+    const profileResponse = await this.client.users.profile.get({
       user: userId,
       include_labels: true
     });
+
+    // Also get basic user info for username
+    const userResponse = await this.client.users.info({ user: userId });
+
+    if (profileResponse.ok && userResponse.ok) {
+      return {
+        ...profileResponse,
+        profile: {
+          ...profileResponse.profile,
+          username: userResponse.user?.name,
+          user_id: userId,
+          is_bot: userResponse.user?.is_bot,
+          is_active: !userResponse.user?.deleted
+        }
+      };
+    }
+
+    return profileResponse;
   }
 
   // Simple cache invalidation
