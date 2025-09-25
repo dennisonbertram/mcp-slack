@@ -1,0 +1,458 @@
+#!/usr/bin/env node
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import {
+  CallToolRequest,
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  Tool,
+} from "@modelcontextprotocol/sdk/types.js";
+
+import { createConfig } from "./config/index.js";
+import { SlackClient } from "./slack/client.js";
+import { AuthValidator } from "./utils/auth.js";
+import { MessageSanitizer } from "./utils/sanitizer.js";
+
+// Type definitions for tool arguments
+interface ListChannelsArgs {
+  limit?: number;
+  cursor?: string;
+}
+
+interface PostMessageArgs {
+  channel_id: string;
+  text: string;
+}
+
+interface ReplyToThreadArgs {
+  channel_id: string;
+  thread_ts: string;
+  text: string;
+}
+
+interface AddReactionArgs {
+  channel_id: string;
+  timestamp: string;
+  reaction: string;
+}
+
+interface GetChannelHistoryArgs {
+  channel_id: string;
+  limit?: number;
+}
+
+interface GetThreadRepliesArgs {
+  channel_id: string;
+  thread_ts: string;
+}
+
+interface GetUsersArgs {
+  cursor?: string;
+  limit?: number;
+}
+
+interface GetUserProfileArgs {
+  user_id: string;
+}
+
+// Tool definitions
+const listChannelsTool: Tool = {
+  name: "slack_list_channels",
+  description: "List public or pre-defined channels in the workspace with pagination",
+  inputSchema: {
+    type: "object",
+    properties: {
+      limit: {
+        type: "number",
+        description:
+          "Maximum number of channels to return (default 100, max 200)",
+        default: 100,
+      },
+      cursor: {
+        type: "string",
+        description: "Pagination cursor for next page of results",
+      },
+    },
+  },
+};
+
+const postMessageTool: Tool = {
+  name: "slack_post_message",
+  description: "Post a new message to a Slack channel",
+  inputSchema: {
+    type: "object",
+    properties: {
+      channel_id: {
+        type: "string",
+        description: "The ID of the channel to post to",
+      },
+      text: {
+        type: "string",
+        description: "The message text to post",
+      },
+    },
+    required: ["channel_id", "text"],
+  },
+};
+
+const replyToThreadTool: Tool = {
+  name: "slack_reply_to_thread",
+  description: "Reply to a specific message thread in Slack",
+  inputSchema: {
+    type: "object",
+    properties: {
+      channel_id: {
+        type: "string",
+        description: "The ID of the channel containing the thread",
+      },
+      thread_ts: {
+        type: "string",
+        description: "The timestamp of the parent message in the format '1234567890.123456'. Timestamps in the format without the period can be converted by adding the period such that 6 numbers come after it.",
+      },
+      text: {
+        type: "string",
+        description: "The reply text",
+      },
+    },
+    required: ["channel_id", "thread_ts", "text"],
+  },
+};
+
+const addReactionTool: Tool = {
+  name: "slack_add_reaction",
+  description: "Add a reaction emoji to a message",
+  inputSchema: {
+    type: "object",
+    properties: {
+      channel_id: {
+        type: "string",
+        description: "The ID of the channel containing the message",
+      },
+      timestamp: {
+        type: "string",
+        description: "The timestamp of the message to react to",
+      },
+      reaction: {
+        type: "string",
+        description: "The name of the emoji reaction (without ::)",
+      },
+    },
+    required: ["channel_id", "timestamp", "reaction"],
+  },
+};
+
+const getChannelHistoryTool: Tool = {
+  name: "slack_get_channel_history",
+  description: "Get recent messages from a channel",
+  inputSchema: {
+    type: "object",
+    properties: {
+      channel_id: {
+        type: "string",
+        description: "The ID of the channel",
+      },
+      limit: {
+        type: "number",
+        description: "Number of messages to retrieve (default 10)",
+        default: 10,
+      },
+    },
+    required: ["channel_id"],
+  },
+};
+
+const getThreadRepliesTool: Tool = {
+  name: "slack_get_thread_replies",
+  description: "Get all replies in a message thread",
+  inputSchema: {
+    type: "object",
+    properties: {
+      channel_id: {
+        type: "string",
+        description: "The ID of the channel containing the thread",
+      },
+      thread_ts: {
+        type: "string",
+        description: "The timestamp of the parent message in the format '1234567890.123456'. Timestamps in the format without the period can be converted by adding the period such that 6 numbers come after it.",
+      },
+    },
+    required: ["channel_id", "thread_ts"],
+  },
+};
+
+const getUsersTool: Tool = {
+  name: "slack_get_users",
+  description:
+    "Get a list of all users in the workspace with their basic profile information",
+  inputSchema: {
+    type: "object",
+    properties: {
+      cursor: {
+        type: "string",
+        description: "Pagination cursor for next page of results",
+      },
+      limit: {
+        type: "number",
+        description: "Maximum number of users to return (default 100, max 200)",
+        default: 100,
+      },
+    },
+  },
+};
+
+const getUserProfileTool: Tool = {
+  name: "slack_get_user_profile",
+  description: "Get detailed profile information for a specific user",
+  inputSchema: {
+    type: "object",
+    properties: {
+      user_id: {
+        type: "string",
+        description: "The ID of the user",
+      },
+    },
+    required: ["user_id"],
+  },
+};
+
+async function main() {
+  console.error("Starting Slack MCP Server...");
+
+  try {
+    // Load and validate configuration
+    const config = createConfig();
+    console.error(`✓ Configuration loaded for team: ${config.slack.teamId}`);
+
+    // Initialize Slack client with official SDK
+    const slackClient = new SlackClient(config.slack.botToken);
+    console.error("✓ Slack client initialized with official SDK");
+
+    // Validate token and permissions using capability probes
+    await AuthValidator.validateToken(slackClient.client);
+    console.error("✓ Token and permissions validated");
+
+    // Initialize MCP server
+    const server = new Server(
+      {
+        name: "Slack MCP Server",
+        version: "1.0.0",
+      },
+      {
+        capabilities: {
+          tools: {},
+        },
+      },
+    );
+
+    // Register tool handler
+    server.setRequestHandler(
+      CallToolRequestSchema,
+      async (request: CallToolRequest) => {
+        console.error("Received CallToolRequest:", request);
+        try {
+          if (!request.params.arguments) {
+            throw new Error("No arguments provided");
+          }
+
+          switch (request.params.name) {
+            case "slack_list_channels": {
+              const args = request.params.arguments as unknown as ListChannelsArgs;
+              const response = await slackClient.listChannels(
+                args.limit,
+                args.cursor,
+              );
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_post_message": {
+              const args = request.params.arguments as unknown as PostMessageArgs;
+              if (!args.channel_id || !args.text) {
+                throw new Error(
+                  "Missing required arguments: channel_id and text",
+                );
+              }
+
+              // Validate channel ID format
+              if (!MessageSanitizer.validateChannelId(args.channel_id)) {
+                throw new Error(`Invalid channel ID format: ${args.channel_id}`);
+              }
+
+              const response = await slackClient.postMessage(
+                args.channel_id,
+                args.text,
+              );
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_reply_to_thread": {
+              const args = request.params.arguments as unknown as ReplyToThreadArgs;
+              if (!args.channel_id || !args.thread_ts || !args.text) {
+                throw new Error(
+                  "Missing required arguments: channel_id, thread_ts, and text",
+                );
+              }
+
+              // Validate channel ID format
+              if (!MessageSanitizer.validateChannelId(args.channel_id)) {
+                throw new Error(`Invalid channel ID format: ${args.channel_id}`);
+              }
+
+              const response = await slackClient.postMessage(
+                args.channel_id,
+                args.text,
+                args.thread_ts,
+              );
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_add_reaction": {
+              const args = request.params.arguments as unknown as AddReactionArgs;
+              if (!args.channel_id || !args.timestamp || !args.reaction) {
+                throw new Error(
+                  "Missing required arguments: channel_id, timestamp, and reaction",
+                );
+              }
+
+              // Validate channel ID format
+              if (!MessageSanitizer.validateChannelId(args.channel_id)) {
+                throw new Error(`Invalid channel ID format: ${args.channel_id}`);
+              }
+
+              const response = await slackClient.addReaction(
+                args.channel_id,
+                args.timestamp,
+                args.reaction,
+              );
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_get_channel_history": {
+              const args = request.params.arguments as unknown as GetChannelHistoryArgs;
+              if (!args.channel_id) {
+                throw new Error("Missing required argument: channel_id");
+              }
+
+              // Validate channel ID format
+              if (!MessageSanitizer.validateChannelId(args.channel_id)) {
+                throw new Error(`Invalid channel ID format: ${args.channel_id}`);
+              }
+
+              const response = await slackClient.getChannelHistory(
+                args.channel_id,
+                args.limit,
+              );
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_get_thread_replies": {
+              const args = request.params.arguments as unknown as GetThreadRepliesArgs;
+              if (!args.channel_id || !args.thread_ts) {
+                throw new Error(
+                  "Missing required arguments: channel_id and thread_ts",
+                );
+              }
+
+              // Validate channel ID format
+              if (!MessageSanitizer.validateChannelId(args.channel_id)) {
+                throw new Error(`Invalid channel ID format: ${args.channel_id}`);
+              }
+
+              const response = await slackClient.getThreadReplies(
+                args.channel_id,
+                args.thread_ts,
+              );
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_get_users": {
+              const args = request.params.arguments as unknown as GetUsersArgs;
+              const response = await slackClient.getUsers(
+                args.limit,
+                args.cursor,
+              );
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            case "slack_get_user_profile": {
+              const args = request.params.arguments as unknown as GetUserProfileArgs;
+              if (!args.user_id) {
+                throw new Error("Missing required argument: user_id");
+              }
+
+              // Validate user ID format
+              if (!MessageSanitizer.validateUserId(args.user_id)) {
+                throw new Error(`Invalid user ID format: ${args.user_id}`);
+              }
+
+              const response = await slackClient.getUserProfile(args.user_id);
+              return {
+                content: [{ type: "text", text: JSON.stringify(response) }],
+              };
+            }
+
+            default:
+              throw new Error(`Unknown tool: ${request.params.name}`);
+          }
+        } catch (error) {
+          console.error("Error executing tool:", error);
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  error: error instanceof Error ? error.message : String(error),
+                }),
+              },
+            ],
+          };
+        }
+      },
+    );
+
+    // Register tools list handler
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      console.error("Received ListToolsRequest");
+      return {
+        tools: [
+          listChannelsTool,
+          postMessageTool,
+          replyToThreadTool,
+          addReactionTool,
+          getChannelHistoryTool,
+          getThreadRepliesTool,
+          getUsersTool,
+          getUserProfileTool,
+        ],
+      };
+    });
+
+    // Start server
+    const transport = new StdioServerTransport();
+    console.error("Connecting server to transport...");
+    await server.connect(transport);
+
+    console.error("✅ Slack MCP Server running on stdio");
+  } catch (error) {
+    console.error("❌ Failed to start Slack MCP Server:", error);
+    process.exit(1);
+  }
+}
+
+main().catch((error) => {
+  console.error("Fatal error in main():", error);
+  process.exit(1);
+});
